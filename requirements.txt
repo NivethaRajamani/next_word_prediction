@@ -1,0 +1,13 @@
+# Python >= 3.10, TensorFlow >= 2.16 (ships Keras 3). Developed/tested with TF 2.22 / Keras 3.16.
+tensorflow>=2.16
+numpy
+pandas
+scikit-learn
+nltk
+matplotlib
+fastapi
+uvicorn[standard]
+pydantic>=2
+# tests
+pytest
+httpx
