@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Next Word Prediction</title>
+<style>
+  :root { --bg:#f6f7fb; --card:#fff; --ink:#1c2230; --muted:#6a7287; --accent:#3b5bdb; --line:#e2e6f0; --warn:#b45309; --good:#2b8a3e; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#12151d; --card:#1b2030; --ink:#e8ebf4; --muted:#98a1b8; --accent:#7c9bff; --line:#2b3246; --warn:#f0b35a; --good:#69db7c; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width:900px; margin:0 auto; padding:32px 16px 64px; }
+  h1 { font-size:1.6rem; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 4px; }
+  .metrics { color:var(--muted); font-size:.85rem; margin:0 0 20px; min-height:1.3em; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; margin-bottom:16px; }
+  textarea { width:100%; min-height:90px; padding:12px; border-radius:8px; border:1px solid var(--line);
+             background:transparent; color:inherit; font:inherit; resize:vertical; }
+  .row { display:flex; gap:12px; flex-wrap:wrap; align-items:end; margin-top:12px; }
+  label { font-size:.8rem; color:var(--muted); display:block; }
+  input[type=number], select { padding:8px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:inherit; font:inherit; }
+  input[type=number] { width:90px; }
+  select { min-width:150px; }
+  button { padding:10px 18px; border:0; border-radius:8px; background:var(--accent); color:#fff; font:inherit; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--accent); border:1px solid var(--accent); }
+  button:disabled { opacity:.5; cursor:wait; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+  .chip { border:1px solid var(--line); background:transparent; color:var(--ink); padding:6px 12px; border-radius:999px; }
+  .chip b { color:var(--accent); margin-left:6px; font-weight:600; }
+  .bar { height:4px; background:var(--accent); border-radius:2px; margin-top:4px; }
+  .muted { color:var(--muted); font-size:.9rem; }
+  .warn { color:var(--warn); font-size:.9rem; margin-top:8px; }
+  #gen { white-space:pre-wrap; margin:8px 0 0; }
+  h2 { font-size:1rem; margin:0; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:12px; margin-top:12px; }
+  .col { border:1px solid var(--line); border-radius:10px; padding:12px; }
+  .col.best { border-color:var(--good); }
+  .col h3 { font-size:.95rem; margin:0 0 2px; display:flex; justify-content:space-between; gap:8px; }
+  .tag { font-size:.7rem; color:var(--good); border:1px solid var(--good); border-radius:999px; padding:0 8px; align-self:center; }
+  .col .m { color:var(--muted); font-size:.78rem; margin-bottom:8px; }
+  .cand { display:flex; justify-content:space-between; font-size:.9rem; padding:2px 0; }
+  .cand span:last-child { color:var(--accent); }
+  .col p { white-space:pre-wrap; font-size:.88rem; margin:10px 0 0; padding-top:8px; border-top:1px solid var(--line); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Next Word Prediction</h1>
+  <p class="sub" id="info">Loading model…</p>
+  <p class="metrics" id="metrics"></p>
+
+  <div class="card">
+    <label for="text">Start typing a sentence</label>
+    <textarea id="text" placeholder="e.g. The government has announced"></textarea>
+    <div class="row">
+      <div><label for="model">Model</label><select id="model"></select></div>
+      <div><label for="topk">Suggestions</label><input id="topk" type="number" min="1" max="20" value="5"></div>
+      <div><label for="nwords">Words to generate</label><input id="nwords" type="number" min="0" max="100" value="15"></div>
+      <div><label for="temp">Temperature (0 = greedy)</label><input id="temp" type="number" min="0" max="2" step="0.1" value="0.8"></div>
+    </div>
+    <div class="row">
+      <button id="go">Predict</button>
+      <button id="gen-btn" class="ghost">Generate</button>
+      <button id="cmp-btn" class="ghost">Compare all models</button>
+    </div>
+  </div>
+
+  <div class="card" id="result" hidden>
+    <h2>Next-word candidates <span class="muted" id="resModel"></span> <span class="muted">(click one to append it)</span></h2>
+    <div class="chips" id="chips"></div>
+    <div class="warn" id="warn"></div>
+  </div>
+
+  <div class="card" id="genCard" hidden>
+    <h2>Generated continuation</h2>
+    <p id="gen"></p>
+  </div>
+
+  <div class="card" id="cmpCard" hidden>
+    <h2>Model comparison <span class="muted" id="cmpNote"></span></h2>
+    <div class="grid" id="cmpGrid"></div>
+    <div class="warn" id="cmpWarn"></div>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let models = [];
+
+const pct = v => (v * 100).toFixed(1) + "%";
+const metricsText = m => m && m.perplexity != null
+  ? `test perplexity ${m.perplexity.toFixed(0)} · top-1 ${pct(m.top_1_accuracy)} · top-5 ${pct(m.top_5_accuracy)}`
+  : "no test metrics recorded for this model";
+
+async function post(path, body) {
+  const res = await fetch(path, { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
+  const data = await res.json();
+  if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : data.detail?.[0]?.msg || "Request failed");
+  return data;
+}
+
+const payload = numWords => ({
+  text: $("text").value, model: $("model").value || null, top_k: +$("topk").value,
+  num_words: numWords, temperature: +$("temp").value,
+});
+
+function showCandidates(data) {
+  const chips = $("chips"); chips.replaceChildren();
+  const top = data.predictions[0].probability || 1;
+  $("resModel").textContent = "· " + data.model;
+  data.predictions.forEach(p => {
+    const b = document.createElement("button");
+    b.className = "chip";
+    b.textContent = p.word;
+    const pc = document.createElement("b"); pc.textContent = pct(p.probability); b.append(pc);
+    const bar = document.createElement("div"); bar.className = "bar"; bar.style.width = Math.max(4, p.probability / top * 100) + "%"; b.append(bar);
+    b.onclick = () => { const t = $("text"); t.value = t.value.replace(/\s+$/, "") + " " + p.word; t.focus(); run(false); };
+    chips.append(b);
+  });
+  $("warn").textContent = data.warnings.join(" ");
+  $("result").hidden = false;
+}
+
+function showComparison(data) {
+  const grid = $("cmpGrid"); grid.replaceChildren();
+  data.results.forEach(r => {
+    const meta = models.find(m => m.name === r.model);
+    const col = document.createElement("div"); col.className = "col" + (meta?.is_default ? " best" : "");
+    const h = document.createElement("h3"); const name = document.createElement("span"); name.textContent = r.model; h.append(name);
+    if (meta?.is_default) { const t = document.createElement("span"); t.className = "tag"; t.textContent = "best"; h.append(t); }
+    const m = document.createElement("div"); m.className = "m"; m.textContent = metricsText(meta);
+    col.append(h, m);
+    r.predictions.forEach(p => {
+      const row = document.createElement("div"); row.className = "cand";
+      const w = document.createElement("span"); w.textContent = p.word;
+      const v = document.createElement("span"); v.textContent = pct(p.probability);
+      row.append(w, v); col.append(row);
+    });
+    if (r.full_text) { const g = document.createElement("p"); g.textContent = r.full_text; col.append(g); }
+    grid.append(col);
+  });
+  $("cmpNote").textContent = data.seed != null ? `(same sampling seed ${data.seed} for every model)` : "";
+  $("cmpWarn").textContent = (data.results[0]?.warnings || []).join(" ");
+  $("cmpCard").hidden = false;
+}
+
+async function run(mode) {            // mode: false = predict, true = generate, "compare"
+  if (!$("text").value.trim()) return;
+  const btns = [$("go"), $("gen-btn"), $("cmp-btn")]; btns.forEach(b => b.disabled = true);
+  try {
+    if (mode === "compare") {
+      showComparison(await post("/compare", payload(Math.max(0, +$("nwords").value))));
+    } else {
+      const data = await post("/predict", payload(mode ? Math.max(1, +$("nwords").value) : 0));
+      showCandidates(data);
+      if (mode) { $("gen").textContent = data.full_text; $("genCard").hidden = false; } else $("genCard").hidden = true;
+    }
+  } catch (e) {
+    $("warn").textContent = e.message; $("result").hidden = false; $("chips").replaceChildren();
+  } finally { btns.forEach(b => b.disabled = false); }
+}
+
+async function refreshInfo() {
+  const sel = $("model").value;
+  try {
+    const i = await (await fetch("/model-info?model=" + encodeURIComponent(sel))).json();
+    $("info").textContent = `${i.model_type} · vocab ${i.vocab_size.toLocaleString()} · context ${i.max_seq_len} words · ${i.parameters.toLocaleString()} parameters`;
+    $("metrics").textContent = metricsText(models.find(m => m.name === sel));
+  } catch { $("info").textContent = "Model not loaded — train or import a model first."; }
+}
+
+async function init() {
+  try {
+    const res = await fetch("/models");
+    if (!res.ok) throw new Error();
+    models = await res.json();
+  } catch { $("info").textContent = "Model not loaded — train or import a model first."; return; }
+  models.forEach(m => {
+    const o = document.createElement("option"); o.value = m.name;
+    o.textContent = m.name + (m.is_default ? " (best)" : ""); if (m.is_default) o.selected = true;
+    $("model").append(o);
+  });
+  $("cmp-btn").hidden = models.length < 2;
+  $("model").onchange = refreshInfo;
+  refreshInfo();
+}
+
+$("go").onclick = () => run(false);
+$("gen-btn").onclick = () => run(true);
+$("cmp-btn").onclick = () => run("compare");
+$("text").addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) run(false); });
+init();
+</script>
+</body>
+</html>
